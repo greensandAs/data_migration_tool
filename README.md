@@ -96,7 +96,8 @@ DMT_v1/
 | **Overview** | Pipeline health summary — metrics + status cards |
 | **Pipeline Setup** | Configure tables for migration |
 | **Schema Mapping** | Source-to-Snowflake DDL conversion |
-| **Execute** | Run pipelines (Full / Extract / Load / Resume) |
+| **Full Load** | Migrate — one-time historical load (truncate + reload) |
+| **Incremental Sync** | Sync — watermark-based catch-up with SCD merge |
 | **Observability** | Run logs, health checks, alerts & webhooks |
 | **Sources** | Manage database connections |
 | **File Loader** | Cloud file → Snowflake ingestion |

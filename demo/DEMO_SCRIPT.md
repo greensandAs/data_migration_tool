@@ -112,11 +112,11 @@ bteq < demo/teradata_setup.sql
 4. Show column mapping table (INT→NUMBER, VARCHAR→VARCHAR, DATETIME→TIMESTAMP_NTZ)
 5. Click **"🤖 Validate Mapping"** → AI confirms no data loss risk
 
-### 3d. Execute — Full Load (1M+ rows)
+### 3d. Migrate — Full Load (1M+ rows)
 
-1. Navigate to **Execute**
-2. Select **Full Run** mode
-3. Click **"▶️ Run Pipeline"**
+1. Navigate to **▶️ Full Load** (journey header highlights **Migrate**)
+2. Review the **Tables in this window** summary, tick the truncate/reload confirmation
+3. Click **"▶️ Run Full Load"**
 4. Watch the live log:
    ```
    [FULL/mysqlsh] MYSQL_DEMO_2908.ORDERS → MYSQL_DEMO_2908.RAW.ORDERS
@@ -138,8 +138,8 @@ bteq < demo/teradata_setup.sql
    USE MYSQL_DEMO_2908;
    -- (5,000 new orders + 500 updated customers)
    ```
-2. Go back to **Execute** → **Full Run** again
-3. Show the log: only NEW rows are picked up (watermark-based)
+2. Navigate to **🔁 Incremental Sync** (journey header moves to **Sync**); all tables show ✅ Ready
+3. Click **"🔄 Run Incremental Sync"** and show the log: only NEW rows are picked up (watermark-based)
    ```
    [INCREMENTAL/connectorx] MYSQL_DEMO_2908.ORDERS
       rows fetched: 5,000 (watermark: 2026-08-28 14:30 → 2026-08-28 18:00)
@@ -157,7 +157,7 @@ bteq < demo/teradata_setup.sql
 2. **Pipeline Setup** → Generate Config from `MSSQL_DEMO_2908`
    - Show 3-part naming: `MSSQL_DEMO_2908.dbo.ORDERS`
 3. Add all tables
-4. **Execute** → Full Run
+4. **Full Load** → Run Full Load
 5. Show BCP extraction in logs:
    ```
    [FULL/bcp] MSSQL_DEMO_2908.dbo.ORDERS → MSSQL_DEMO_2908.RAW.ORDERS
@@ -174,7 +174,7 @@ bteq < demo/teradata_setup.sql
 2. **Pipeline Setup** → Generate Config from `ORACLE_DEMO_2908`
    - Show schema.table discovery
 3. Add all tables
-4. **Execute** → Full Run
+4. **Full Load** → Run Full Load
 5. Show parallel extraction for large ORDERS table:
    ```
    [FULL/oracledb] ORACLE_DEMO_2908.ORDERS → ORACLE_DEMO_2908.RAW.ORDERS
@@ -191,7 +191,7 @@ bteq < demo/teradata_setup.sql
 1. Switch to **Teradata** → **td_ecom**
 2. **Pipeline Setup** → Generate Config from `TD_DEMO_2908`
 3. Add all tables
-4. **Execute** → Full Run
+4. **Full Load** → Run Full Load
 5. Show TPT extraction:
    ```
    [FULL/tpt] TD_DEMO_2908.ORDERS → TD_DEMO_2908.RAW.ORDERS

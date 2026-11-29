@@ -166,6 +166,8 @@ button[data-testid="baseButton-headerNoPadding"] {{ display: none !important; }}
 # ── Session state init ────────────────────────────────────────────────────────
 if "current_page" not in st.session_state:
     st.session_state.current_page = "Overview"
+elif st.session_state.current_page == "Execute":  # renamed page (pre-split sessions)
+    st.session_state.current_page = "Full Load"
 
 
 # ── Secure password resolution ────────────────────────────────────────────────
@@ -441,6 +443,40 @@ def source_type_pill(source_type: str) -> str:
     return f'<span class="pill pill-source">{source_type}</span>'
 
 
+# ── Migration journey (step indicator shown on Database Migration pages) ─────
+JOURNEY_STEPS = [
+    ("Connect", "Sources"),
+    ("Plan", "Pipeline Setup · Schema Mapping"),
+    ("Migrate", "Full Load"),
+    ("Sync", "Incremental Sync"),
+    ("Validate", "Observability"),
+]
+JOURNEY_PAGE_STEP = {
+    "Sources": 0, "Pipeline Setup": 1, "Schema Mapping": 1,
+    "Full Load": 2, "Incremental Sync": 3, "Observability": 4,
+}
+
+
+def render_journey(active: int):
+    parts = []
+    for i, (step, pages) in enumerate(JOURNEY_STEPS):
+        if i == active:
+            bg, fg, bd = TA_ORANGE, "#FFF", TA_ORANGE
+        elif i < active:
+            bg, fg, bd = "transparent", TXT_PRIMARY, TA_ORANGE
+        else:
+            bg, fg, bd = "transparent", TXT_LABEL, BORDER
+        parts.append(
+            f'<div title="{pages}" style="display:flex;align-items:center;gap:6px;'
+            f'padding:4px 12px;border-radius:14px;border:1px solid {bd};background:{bg};'
+            f'color:{fg};font-size:.72rem;font-weight:600;white-space:nowrap;">'
+            f'<span style="opacity:.8">{i + 1}</span>{step}</div>')
+    sep = f'<span style="color:{TXT_LABEL};font-size:.8rem;">→</span>'
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;'
+        f'margin:0 0 12px 2px;">{sep.join(parts)}</div>', unsafe_allow_html=True)
+
+
 def render_header():
     # ── Compact Header Banner ──────────────────────────────────────────────────
     _conn_info = st.session_state.get("_conn_status", (False, {}))
@@ -472,8 +508,12 @@ def render_header():
         f'</div></div>', unsafe_allow_html=True)
 
     # ── Source selector + AI (only for Database Migration pages) ────────────────
-    _DB_MIGRATION_PAGES = {"Overview", "Pipeline Setup", "Schema Mapping", "Execute", "Observability"}
+    _DB_MIGRATION_PAGES = {"Overview", "Pipeline Setup", "Schema Mapping",
+                           "Full Load", "Incremental Sync", "Observability"}
     _current = st.session_state.get("current_page", "Overview")
+
+    if _current in JOURNEY_PAGE_STEP:
+        render_journey(JOURNEY_PAGE_STEP[_current])
 
     if _current in _DB_MIGRATION_PAGES:
         if "_profiles_list" not in st.session_state:
@@ -640,7 +680,8 @@ PAGES = {
     "File Loader": render_file_ingest,
     "Auto-Ingest": render_snowpipe_wizard,
     "Schema Mapping": render_ddl,
-    "Execute": render_run,
+    "Full Load": lambda c: render_run(c, mode="full"),
+    "Incremental Sync": lambda c: render_run(c, mode="incremental"),
     "Observability": render_observability,
     "Help": _render_help,
 }
@@ -678,7 +719,8 @@ with st.sidebar:
         "Overview": "📊",
         "Pipeline Setup": "⚙️",
         "Schema Mapping": "🏗️",
-        "Execute": "▶️",
+        "Full Load": "▶️",
+        "Incremental Sync": "🔁",
         "Observability": "📈",
         "Sources": "🔌",
     }

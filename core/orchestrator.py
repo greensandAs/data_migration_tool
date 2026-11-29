@@ -323,10 +323,14 @@ def _source_connect_with_retry(source_type: str, src_cfg: dict,
 def run(force_full: bool = False, only_table: str | None = None,
         only_tables: list[str] | None = None,
         resume: bool = False, max_parallel: int = DEFAULT_MAX_PARALLEL,
-        execution_mode: str | None = None, profile: str | None = None):
+        execution_mode: str | None = None, profile: str | None = None,
+        load_mode: str | None = None):
     """Main pipeline execution.
     
     execution_mode: override per-table EXECUTION_MODE. One of FULL, EXTRACT_ONLY, LOAD_ONLY.
+    load_mode: force the load type. "full" (truncate + reload), "incremental"
+        (watermark-based; tables never loaded or without a watermark are skipped),
+        or None (auto: per-table LOAD_TYPE, full on first run).
     profile: filter tables to only those belonging to this CONNECTION_PROFILE.
     only_table: run a single table (backward compat).
     only_tables: run a specific set of tables.
@@ -345,6 +349,20 @@ def run(force_full: bool = False, only_table: str | None = None,
         tbl_set = set(t.upper() for t in only_tables)
         configs = [c for c in configs if c["SOURCE_TABLE"].upper() in tbl_set]
 
+    if load_mode == "full":
+        force_full = True
+    elif load_mode == "incremental":
+        eligible = []
+        for c in configs:
+            name = f"{c['SOURCE_DB']}.{c['SOURCE_TABLE']}"
+            if not c.get("WATERMARK_COL"):
+                print(f"⚠️ skip {name}: no watermark column configured (use Full Load)")
+            elif c.get("LAST_LOADED_AT") is None:
+                print(f"⚠️ skip {name}: needs an initial Full Load first")
+            else:
+                eligible.append(c)
+        configs = eligible
+
     if not configs:
         print("No active tables to process.")
         cur.close()
@@ -352,7 +370,8 @@ def run(force_full: bool = False, only_table: str | None = None,
         return 0
 
     print("=" * 64)
-    print(f" DMT v1 Pipeline | batch {batch_id} | {_now_local()}")
+    print(f" DMT v1 Pipeline | batch {batch_id} | {_now_local()}"
+          f" | mode: {(load_mode or 'auto').upper()}")
     print(f" tables: {len(configs)} | parallelism: {min(max_parallel, len(configs))}")
     print("=" * 64)
 
@@ -377,14 +396,16 @@ def run(force_full: bool = False, only_table: str | None = None,
             for cfg in configs:
                 if _process_table(cfg, sf_cfg, _get_profile, batch_id,
                                   force_full=force_full, resume=resume,
-                                  mode_override=execution_mode) == "failed":
+                                  mode_override=execution_mode,
+                                  force_incremental=load_mode == "incremental") == "failed":
                     failed += 1
         else:
             with ThreadPoolExecutor(max_workers=max_parallel) as ex:
                 futures = {
                     ex.submit(_process_table, cfg, sf_cfg, _get_profile,
                               batch_id, force_full=force_full, resume=resume,
-                              mode_override=execution_mode): cfg
+                              mode_override=execution_mode,
+                              force_incremental=load_mode == "incremental"): cfg
                     for cfg in configs
                 }
                 for fut in as_completed(futures):
@@ -455,7 +476,8 @@ def _resolve_bucket(storage_type: str, config: dict, cur) -> str:
 
 def _process_table(config: dict, sf_cfg: dict, get_profile, batch_id: str,
                    force_full: bool = False, resume: bool = False,
-                   mode_override: str | None = None) -> str:
+                   mode_override: str | None = None,
+                   force_incremental: bool = False) -> str:
     """Execute the pipeline for a single table, step by step."""
     _LOG_LOCAL.tag = f"[{config['SOURCE_DB']}.{config['SOURCE_TABLE']}]"
 
@@ -483,7 +505,11 @@ def _process_table(config: dict, sf_cfg: dict, get_profile, batch_id: str,
     run_id = uuid.uuid4().hex[:16]
     config_id = config["CONFIG_ID"]
     first_run = config.get("LAST_LOADED_AT") is None
-    is_full = force_full or first_run or config.get("LOAD_TYPE") == "full"
+    if force_incremental:
+        # Eligibility (watermark + prior load) is checked in run()
+        is_full = False
+    else:
+        is_full = force_full or first_run or config.get("LOAD_TYPE") == "full"
     # CLI mode_override takes precedence over per-table EXECUTION_MODE
     execution_mode = mode_override or config.get("EXECUTION_MODE", "FULL")
 
@@ -1056,6 +1082,11 @@ def _process_table(config: dict, sf_cfg: dict, get_profile, batch_id: str,
 if __name__ == "__main__":
     args = sys.argv[1:]
     force_full = "--full" in args
+    force_incr = "--incremental" in args
+    if force_full and force_incr:
+        print("--full and --incremental are mutually exclusive")
+        raise SystemExit(2)
+    load_mode = "full" if force_full else ("incremental" if force_incr else None)
     resume_mode = "--resume" in args
     extract_only = "--extract-only" in args
     load_only = "--load-only" in args
@@ -1089,5 +1120,5 @@ if __name__ == "__main__":
     failed = run(force_full=force_full, only_table=only_table,
                  only_tables=only_tables if len(only_tables) > 1 else None,
                  resume=resume_mode, execution_mode=exec_mode,
-                 profile=only_profile)
+                 profile=only_profile, load_mode=load_mode)
     raise SystemExit(1 if failed else 0)

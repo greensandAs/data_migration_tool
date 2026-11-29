@@ -1,10 +1,11 @@
 # Pipeline execution page — subprocess runner with live log and stop button.
 # Co-authored with CoCo
-"""pages/run.py — Execute migration pipelines with Tiger Analytics styled log.
+"""views/run.py — Execute migration pipelines with Tiger Analytics styled log.
 
-Uses the subprocess-based job runner from app.py (background process +
-daemon thread reader). Supports st.fragment live refresh, stop button,
-group-by-table log view, and run-single-table.
+Rendered twice from app.py: "Full Load" (mode="full", one-time historical
+migration) and "Incremental Sync" (mode="incremental", watermark catch-up).
+Uses the subprocess-based job runner (background process + daemon thread
+reader). Supports live refresh, stop button, and group-by-table log view.
 """
 from __future__ import annotations
 
@@ -43,12 +44,67 @@ def _group_log_by_table(text: str, known: set | None = None) -> dict:
     return groups
 
 
-def render(conn):
-    """Main render function for the Run page."""
+_MODES = {
+    "full": {
+        "title": "Migrate · Full Load",
+        "flag": "--full",
+        "run_label": "▶️ Run Full Load",
+        "intro": ("One-time historical migration. Target tables are <b>truncated and "
+                  "reloaded</b> from the source, and the watermark is reset."),
+    },
+    "incremental": {
+        "title": "Sync · Incremental Load",
+        "flag": "--incremental",
+        "run_label": "🔄 Run Incremental Sync",
+        "intro": ("Catch up changes since the last load using each table's watermark "
+                  "column, merged with its SCD strategy. Tables need an initial Full Load first."),
+    },
+}
+
+
+def _fmt(v) -> str:
+    return "—" if v is None or v == "" else str(v)
+
+
+def _incremental_status(t: dict) -> str:
+    if not t.get("WATERMARK_COL"):
+        return "⛔ No watermark column"
+    if t.get("LAST_LOADED_AT") is None:
+        return "⏳ Needs initial Full Load"
+    return "✅ Ready"
+
+
+def _render_table_overview(tables: list[dict], mode: str):
+    """Show what each table will do in this window before running."""
+    import pandas as pd
+    if not tables:
+        return
+    rows = []
+    for t in tables:
+        row = {"Table": f"{t['SOURCE_DB']}.{t['SOURCE_TABLE']}",
+               "Configured": _fmt(t.get("LOAD_TYPE")),
+               "Last Loaded": _fmt(t.get("LAST_LOADED_AT"))}
+        if mode == "incremental":
+            row.update({"Watermark Col": _fmt(t.get("WATERMARK_COL")),
+                        "SCD": _fmt(t.get("SCD_TYPE")),
+                        "Status": _incremental_status(t)})
+        else:
+            row["Note"] = ("⚠️ Incremental table · watermark will reset"
+                           if t.get("LOAD_TYPE") == "incremental" else "")
+        rows.append(row)
+    with st.expander(f"📋 Tables in this window ({len(rows)})", expanded=True):
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+
+
+def render(conn, mode: str = "full"):
+    """Render the run page for a load mode: 'full' (Migrate) or 'incremental' (Sync)."""
     from utils import shared
 
-    st.markdown('<div class="section-header">Pipeline Controls</div>',
+    m = _MODES[mode]
+    st.markdown(f'<div class="section-header">{m["title"]}</div>',
                 unsafe_allow_html=True)
+    st.markdown(f'<div style="font-size:.8rem;color:{TXT_SECONDARY};margin-bottom:8px;">'
+                f'{m["intro"]}</div>', unsafe_allow_html=True)
 
     _running = shared.job_running()
     cur = conn.cursor()
@@ -68,55 +124,82 @@ def render(conn):
 
     # -- Table selector (multi-select) --
     active_tables = config_manager.list_active(cur, connection_profile=profile_filter)
-    table_names = [f"{t['SOURCE_DB']}.{t['SOURCE_TABLE']}" for t in active_tables]
+    _render_table_overview(active_tables, mode)
 
-    run_all = st.checkbox("Run All Active Tables", value=True, key="run_all_tables")
+    if mode == "incremental":
+        runnable = [t for t in active_tables if _incremental_status(t) == "✅ Ready"]
+        blocked = len(active_tables) - len(runnable)
+        if blocked:
+            st.info(f"{blocked} table(s) are not ready for incremental sync and will be "
+                    f"skipped. Run them in **Migrate · Full Load** first, or set a "
+                    f"watermark column in **Pipeline Setup**.")
+    else:
+        runnable = active_tables
+    table_names = [f"{t['SOURCE_DB']}.{t['SOURCE_TABLE']}" for t in runnable]
+
+    if not table_names:
+        st.warning("No tables available to run in this window.")
+        cur.close()
+        return
+
+    run_all = st.checkbox(f"Run all {len(table_names)} eligible table(s)", value=True,
+                          key=f"run_all_tables_{mode}")
     if run_all:
         selected_tables = table_names
     else:
         selected_tables = st.multiselect(
-            "Select Tables", table_names, default=[], key="run_table_multi",
+            "Select Tables", table_names, default=[], key=f"run_table_multi_{mode}",
             placeholder="Choose one or more tables...")
+
+    confirmed = True
+    if mode == "full":
+        confirmed = st.checkbox(
+            "I understand target tables will be truncated and reloaded",
+            value=False, key="confirm_full_reload")
 
     # -- Action buttons (single row) --
     b1, b2, b3, b4 = st.columns(4)
-    full_clicked = b1.button("▶️ Full Run", type="primary",
-                             use_container_width=True, disabled=_running)
-    extract_clicked = b2.button("📤 Extract", use_container_width=True,
-                                disabled=_running)
-    load_clicked = b3.button("📥 Load", use_container_width=True,
-                             disabled=_running)
-    resume_clicked = b4.button("🔁 Resume", use_container_width=True,
-                               disabled=_running)
+    full_clicked = b1.button(m["run_label"], type="primary",
+                             use_container_width=True,
+                             disabled=_running or not confirmed,
+                             help="Run all steps: extract → upload → load → merge → watermark")
+    extract_clicked = b2.button("📤 Extract only", use_container_width=True,
+                                disabled=_running or not confirmed,
+                                help="Pull data from the source to files, without loading")
+    load_clicked = b3.button("📥 Load only", use_container_width=True,
+                             disabled=_running or not confirmed,
+                             help="Load already-extracted files into Snowflake")
+    resume_clicked = b4.button("🔁 Resume failed", use_container_width=True,
+                               disabled=_running,
+                               help="Retry failed tables from the step that failed")
 
     # -- Launch logic --
-    def _launch(mode_flag: str | None, label: str):
+    def _launch(step_flag: str | None, label: str):
         if not selected_tables:
             st.warning("Select at least one table to run.")
             return
-        args = ["core/orchestrator.py"]
+        args = ["core/orchestrator.py", m["flag"]]
         if profile_filter:
             args += ["--profile", profile_filter]
         if not run_all:
             for tbl in selected_tables:
                 _, tbl_name = tbl.split(".", 1)
                 args += ["--table", tbl_name]
-        if mode_flag:
-            args.append(mode_flag)
+        if step_flag:
+            args.append(step_flag)
         shared.start_job(args, label)
         st.rerun()
 
+    scope = "All" if run_all else f"{len(selected_tables)} table(s)"
+    kind = "Full Load" if mode == "full" else "Incremental Sync"
     if full_clicked and not _running:
-        _label = "Full Run · All" if run_all else f"Full Run · {len(selected_tables)} table(s)"
-        _launch(None, _label)
+        _launch(None, f"{kind} · {scope}")
     elif extract_clicked and not _running:
-        _label = "Extract · All" if run_all else f"Extract · {len(selected_tables)} table(s)"
-        _launch("--extract-only", _label)
+        _launch("--extract-only", f"{kind} Extract · {scope}")
     elif load_clicked and not _running:
-        _label = "Load · All" if run_all else f"Load · {len(selected_tables)} table(s)"
-        _launch("--load-only", _label)
+        _launch("--load-only", f"{kind} Load · {scope}")
     elif resume_clicked and not _running:
-        _launch("--resume", "Resume failed")
+        _launch("--resume", f"{kind} · Resume failed")
 
     # -- Resume from dashboard retry button --
     if "run_table_id" in st.session_state:
@@ -138,7 +221,7 @@ def render(conn):
     st.markdown('<div class="section-header">Live Log</div>', unsafe_allow_html=True)
 
     if "last_log" not in st.session_state:
-        st.session_state["last_log"] = "No runs yet. Click ▶️ Full Run to start."
+        st.session_state["last_log"] = "No runs yet. Pick tables above and click Run."
 
     job = st.session_state.get("_job")
 

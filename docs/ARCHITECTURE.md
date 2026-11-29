@@ -30,7 +30,7 @@ DMT_v1/
 │   ├── dashboard.py            Overview — health metrics + status cards
 │   ├── config.py               Pipeline Setup — table CRUD + AI recommend
 │   ├── connections.py          Sources — connection management
-│   ├── run.py                  Execute — pipeline execution UI
+│   ├── run.py                  Full Load / Incremental Sync — pipeline execution UI (mode-aware)
 │   ├── ddl.py                  Schema Mapping — DDL conversion viewer
 │   ├── observability.py        Observability — logs + health + alerts
 │   ├── file_ingest.py          File Loader — cloud file ingestion wizard

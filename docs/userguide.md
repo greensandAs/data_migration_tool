@@ -33,7 +33,7 @@ MigrateX is an enterprise data migration platform that accelerates your journey 
 │ ├ Overview│                                                                  │
 │ ├ Pipeline│                                                                  │
 │ ├ Schema │                                                                  │
-│ ├ Execute│                                                                  │
+│ ├ Full Ld│                                                                  │
 │ ├ Observe│                                                                  │
 │ └ Sources│                                                                  │
 │          │                                                                  │
@@ -279,77 +279,75 @@ MigrateX is an enterprise data migration platform that accelerates your journey 
 
 ---
 
-## Page 4: Execute — Run Pipelines
+## Page 4: Full Load & Incremental Sync — Run Pipelines
+
+Running is split into two sidebar pages that match the migration journey
+(**Connect → Plan → Migrate → Sync → Validate**, shown at the top of each page):
+
+| Page | Journey step | What it does |
+|------|--------------|--------------|
+| **▶️ Full Load** | Migrate | One-time historical load. Target tables are truncated and reloaded; watermark is reset. Lists every active table. |
+| **🔁 Incremental Sync** | Sync | Picks up changes since the last load using the watermark column, merged with the table's SCD strategy. Only tables with a watermark **and** a completed Full Load are runnable. |
+
+Each page shows a **Tables in this window** summary before you run (load type, last
+loaded, and for Sync the watermark column, SCD type and readiness status).
 
 ### What You See
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ EXECUTE                                                                      │
-├─────────────────────────────────────────────────────────────────────────────┤
+│ (1 Connect) → (2 Plan) → [3 Migrate] → (4 Sync) → (5 Validate)               │
+│ MIGRATE · FULL LOAD                                                          │
+│  📋 Tables in this window (4)   Table | Configured | Last Loaded | Note      │
+│  [✓] Run all 4 eligible table(s)                                             │
+│  [ ] I understand target tables will be truncated and reloaded               │
+│  [▶️ Run Full Load] [📤 Extract only] [📥 Load only] [🔁 Resume failed]      │
 │                                                                              │
-│  ┌─ Run Pipeline ────────────────────────────────────────────────────────┐  │
-│  │                                                                        │  │
-│  │  Execution Mode:                                                       │  │
-│  │  ( ● Full Run )  ( ○ Extract Only )  ( ○ Load Only )  ( ○ Resume )   │  │
-│  │                                                                        │  │
-│  │  Tables:                                                               │  │
-│  │  ( ● All Active Tables )  ( ○ Select Specific )                       │  │
-│  │                                                                        │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐  │  │
-│  │  │                   [▶️  Run Pipeline]                             │  │  │
-│  │  └─────────────────────────────────────────────────────────────────┘  │  │
-│  └────────────────────────────────────────────────────────────────────────┘  │
-│                                                                              │
-│  ┌─ Live Execution Log ──────────────────────────────────────────────────┐  │
-│  │                                                                        │  │
+│  ┌─ Live Log ────────────────────────────────────────────────────────────┐  │
 │  │  [FULL/mysqlsh] employees.salaries -> EMPLOYEES.RAW.SALARIES          │  │
-│  │     DDL ready: EMPLOYEES.RAW.SALARIES (6 cols + audit)                │  │
-│  │     schema drift: no changes                                           │  │
-│  │     mysqlsh full dump -> ./export/mysql/mysql_prod/salaries/full       │  │
 │  │     extracted: 2,844,047 rows -> 1 file(s)                            │  │
-│  │     load: COPY full: 2,844,047 rows                                   │  │
-│  │     watermark: None -> 2026-08-28 14:30:00.000                        │  │
 │  │     done (success) — 2,844,047 rows — 44.2s                           │  │
-│  │                                                                        │  │
-│  │  [INCREMENTAL/connectorx] employees.departments -> ...                 │  │
-│  │     DDL ready...                                                       │  │
-│  │     ▌ (running)                                                        │  │
-│  │                                                                        │  │
 │  └────────────────────────────────────────────────────────────────────────┘  │
-│                                                                              │
 │  [⏹ Stop]                                                                   │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Screenshot:** *Execute page with mode selection and live log output during a pipeline run*
+**Screenshot:** *Full Load page with table summary and live log*
 ![Execute Page](screenshots/ExecutePage.png)
 
 
-### Step-by-Step: Full Pipeline Run
+### Step-by-Step: Initial Migration (Full Load)
 
-1. Click **"Execute"** in sidebar
+1. Click **"▶️ Full Load"** in sidebar
 2. Ensure correct **Source Connection** is selected in header
-3. Select **Execution Mode:**
-   - **Full Run** — runs all 7 steps (DDL → extract → load → merge → watermark)
-   - **Extract Only** — extracts data but does not load to Snowflake
-   - **Load Only** — loads previously extracted files
-   - **Resume** — continues from last failed step
-4. Choose scope:
-   - **All Active Tables** — runs every table with Active = TRUE
-   - **Select Specific** — pick individual tables from dropdown
-5. Click **"▶️ Run Pipeline"**
-6. Monitor progress in the **Live Execution Log** panel (auto-refreshes)
-7. Click **"⏹ Stop"** to abort if needed
+3. Review the **Tables in this window** summary
+4. Keep **Run all** checked, or uncheck it and pick specific tables
+5. Tick **"I understand target tables will be truncated and reloaded"**
+6. Click **"▶️ Run Full Load"** (or **Extract only** / **Load only** to run one phase)
+7. Monitor progress in the **Live Log** panel; click **"⏹ Stop"** to abort
+
+### Step-by-Step: Ongoing Sync (Incremental)
+
+1. Click **"🔁 Incremental Sync"** in sidebar
+2. Check the **Status** column: ✅ Ready, ⏳ Needs initial Full Load, ⛔ No watermark column
+3. Click **"🔄 Run Incremental Sync"** — only ✅ Ready tables are processed;
+   others are skipped with a message in the log
 
 ### Step-by-Step: Resume After Failure
 
 1. A pipeline fails at step `load` for table `ORDERS`
 2. Fix the root cause (e.g., stage permissions)
-3. Come back to **Execute** page
-4. Select **"Resume"** mode
-5. Click **"▶️ Run Pipeline"**
-6. System picks up from the `load` step — skips DDL, schema_drift, extract
+3. Return to the **same page** the run started from (Full Load or Incremental Sync)
+4. Click **"🔁 Resume failed"**
+5. System picks up from the `load` step — skips DDL, schema_drift, extract
+
+### CLI equivalents
+
+```bash
+python core/orchestrator.py --full --profile mysql_local         # Full Load
+python core/orchestrator.py --incremental --profile mysql_local  # Incremental Sync
+python core/orchestrator.py --profile mysql_local                # auto (legacy behaviour)
+```
 
 ### Pipeline Steps (executed in order)
 
@@ -434,7 +432,7 @@ MigrateX is an enterprise data migration platform that accelerates your journey 
    - What went wrong (plain English)
    - Suggested fix
 8. Go to Pipeline Setup or Sources to apply the fix
-9. Return to Execute → Resume
+9. Return to Full Load (or Incremental Sync) → Resume failed
 
 ### Tab 2: Health Dashboard
 
@@ -661,7 +659,7 @@ Pipeline Setup: Generate Config → auto-detects tables in schema
     ↓
 Schema Mapping: MySQL types → Snowflake types (INT→NUMBER, etc.)
     ↓
-Execute: Full Run → mysqlsh extract → PUT → COPY INTO → MERGE
+Full Load → mysqlsh extract → PUT → COPY INTO → MERGE
 ```
 
 ### MSSQL Workflow
@@ -672,7 +670,7 @@ Pipeline Setup: Generate Config → discovers database.schema.table (3-part)
     ↓
 Schema Mapping: MSSQL types → Snowflake (NVARCHAR→VARCHAR, MONEY→NUMBER, etc.)
     ↓
-Execute: Full Run → BCP extract → gzip → PUT → COPY INTO → MERGE
+Full Load → BCP extract → gzip → PUT → COPY INTO → MERGE
 ```
 
 ### Oracle Workflow
@@ -683,7 +681,7 @@ Pipeline Setup: Generate Config → discovers schema.table
     ↓
 Schema Mapping: Oracle types → Snowflake (NUMBER(p,s), DATE→TIMESTAMP_NTZ, etc.)
     ↓
-Execute: Full Run → oracledb parallel/streaming → Parquet → PUT → COPY INTO → MERGE
+Full Load → oracledb parallel/streaming → Parquet → PUT → COPY INTO → MERGE
 ```
 
 ### Teradata Workflow
@@ -694,7 +692,7 @@ Pipeline Setup: Generate Config → discovers database.table (incl. NoPI tables)
     ↓
 Schema Mapping: Teradata types → Snowflake (DECIMAL, PERIOD→VARCHAR, etc.)
     ↓
-Execute: Full Run → TPT script → CSV → PUT → COPY INTO → MERGE
+Full Load → TPT script → CSV → PUT → COPY INTO → MERGE
 ```
 
 ---

@@ -2,13 +2,14 @@
 """loader.py — Snowflake COPY INTO + MERGE logic (shared across all sources).
 
 Handles:
-  - Full loads: TRUNCATE + COPY INTO (or atomic CREATE+SWAP)
+  - Full loads: COPY INTO a scratch clone + atomic SWAP
   - Incremental loads: COPY INTO staging + MERGE into RAW
   - Parallel PUT via separate connections
   - Watermark retrieval from RAW (source of truth)
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import snowflake.connector
@@ -184,58 +185,85 @@ def copy_into_full(cur, config: dict, columns: list[tuple],
                    batch_id: str, file_format: str = DEFAULT_FILE_FORMAT,
                    stage_override: str | None = None,
                    purge: bool = True) -> int:
-    """Full load: TRUNCATE + COPY INTO.
+    """Full load: COPY INTO a scratch clone, then SWAP it into place.
 
     The file format is driven by what the extractor actually produced
     (ExtractionResult.file_format) — mysqlsh writes tsv.zst, TPT writes csv,
     BCP writes csv.gz. Hardcoding one of them silently loads zero rows for the
     other two.
 
-    Extract files carry only business columns (no audit columns), so for
-    positional formats we specify the column list explicitly to avoid a count
-    mismatch. Parquet is matched by name instead.
+    Atomicity: TRUNCATE is DDL and auto-commits, so TRUNCATE + COPY left the
+    target empty whenever COPY failed. Loading into a scratch clone and
+    swapping only on success means a failed load leaves the target untouched.
+    The clone uses COPY GRANTS so privileges are identical after the swap.
+
+    Audit columns: for positional formats they are set inside the COPY
+    transform, avoiding a second full-table rewrite (UPDATE) after the load.
+    Parquet is matched by name, which cannot be combined with a transform, so
+    it still sets _BATCH_ID with an UPDATE — on the scratch table only.
 
     Returns rows loaded.
     """
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+", str(batch_id)):
+        raise ValueError(f"Invalid batch_id: {batch_id!r}")
+
     fqn = raw_table(config)
+    scratch = f"{fqn}__DMT_LOAD"
     sp = stage_override or stage_path(config, "full")
     spec = resolve_format(file_format)
     format_clause = _file_format_clause(config, file_format, spec)
 
-    cur.execute(f"TRUNCATE TABLE IF EXISTS {fqn}")
+    # Zero-copy clone keeps columns, defaults and grants; truncating a clone
+    # never touches the original table.
+    cur.execute(f"CREATE OR REPLACE TABLE {scratch} CLONE {fqn} COPY GRANTS")
+    try:
+        cur.execute(f"TRUNCATE TABLE {scratch}")
 
-    if spec["match_by"]:
-        # Column names come from the file itself — no explicit list.
-        target = fqn
-        match_by = spec["match_by"]
-    else:
-        col_list = ", ".join(f'"{name}"' for name, _ in columns)
-        target = f"{fqn} ({col_list})"
-        match_by = ""
+        if spec["match_by"]:
+            # Column names come from the file itself — no explicit list.
+            sql = (
+                f"COPY INTO {scratch}\n"
+                f"FROM '{sp}/'\n"
+                f"{format_clause}\n"
+                f"PATTERN = '{spec['pattern']}'\n"
+                f"{spec['match_by']}\n"
+                "ON_ERROR = ABORT_STATEMENT"
+            )
+        else:
+            col_list = ", ".join(f'"{name}"' for name, _ in columns)
+            positions = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
+            sql = (
+                f'COPY INTO {scratch} ({col_list}, "_BATCH_ID", "_LOAD_TS", '
+                f'"_SRC_FILE")\n'
+                f"FROM (SELECT {positions}, '{batch_id}', CURRENT_TIMESTAMP(), "
+                f"METADATA$FILENAME FROM {sp}/)\n"
+                f"{format_clause}\n"
+                f"PATTERN = '{spec['pattern']}'\n"
+                "ON_ERROR = ABORT_STATEMENT"
+            )
 
-    sql = (
-        f"COPY INTO {target}\n"
-        f"FROM '{sp}/'\n"
-        f"{format_clause}\n"
-        f"PATTERN = '{spec['pattern']}'\n"
-        f"{match_by}\n"
-        "ON_ERROR = ABORT_STATEMENT"
-    )
+        cur.execute(sql)
+        # COPY INTO returns (file, status, rows_parsed, rows_loaded, ...) per
+        # file, or a single one-column status row when no file matched.
+        result = [r for r in cur.fetchall() if len(r) > 3]
+        if not result:
+            # Swapping now would replace the target with an empty table.
+            raise RuntimeError(
+                f"Full load found no files matching PATTERN "
+                f"'{spec['pattern']}' at {sp}/ - target {fqn} left unchanged")
+        rows = sum(int(r[3]) for r in result)
 
-    # print(f"DEBUG COPY SQL [{config['SOURCE_TABLE']}]:")
-    # print(repr(sql))
-    cur.execute(sql)
-    # COPY INTO returns: (file, status, rows_parsed, rows_loaded, ...)
-    result = cur.fetchall()
-    rows = sum(int(r[3]) for r in result) if result else 0
-    # Update audit columns for the batch
-    cur.execute(
-        f'UPDATE {fqn} SET "_BATCH_ID" = %s, "_LOAD_TS" = CURRENT_TIMESTAMP() '
-        f'WHERE "_BATCH_ID" IS NULL', (batch_id,))
-    print(f"   COPY full [{file_format}]: {rows} rows into {fqn}")
-    if rows == 0:
-        print(f"   ⚠️ 0 rows loaded - no files matched "
-              f"PATTERN '{spec['pattern']}' at {sp}/")
+        if spec["match_by"]:
+            cur.execute(
+                f'UPDATE {scratch} SET "_BATCH_ID" = %s, '
+                f'"_LOAD_TS" = CURRENT_TIMESTAMP()', (batch_id,))
+
+        cur.execute(f"ALTER TABLE {fqn} SWAP WITH {scratch}")
+    finally:
+        # After a SWAP this holds the previous data; on failure, the partial load.
+        cur.execute(f"DROP TABLE IF EXISTS {scratch}")
+
+    print(f"   COPY full [{file_format}]: {rows} rows into {fqn} (swapped)")
     return rows
 
 
